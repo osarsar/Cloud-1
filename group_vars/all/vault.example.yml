@@ -1,0 +1,6 @@
+# Shape of group_vars/all/vault.yml. Don't put real values here.
+# 'make vault' generates vault.yml with random passwords and encrypts it.
+vault_db_root_password: CHANGE_ME
+vault_db_password: CHANGE_ME
+vault_wp_admin_password: CHANGE_ME
+vault_wp_user_password: CHANGE_ME

@@ -1,0 +1,24 @@
+# Host firewall: only SSH, HTTP and HTTPS are reachable from outside.
+#
+# Note on Docker: ports published by containers bypass ufw (Docker writes its own
+# iptables rules). That is why only the nginx container publishes ports (80, 443)
+# in docker-compose.yml; the database and php-fpm publish nothing at all.
+
+- name: Allow SSH, HTTP and HTTPS
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+  loop: ["22", "80", "443"]   # SSH first, so enabling the firewall never locks us out
+
+- name: Deny everything else incoming, allow outgoing
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    default: "{{ item.policy }}"
+  loop:
+    - { direction: incoming, policy: deny }
+    - { direction: outgoing, policy: allow }
+
+- name: Enable the firewall (also at boot)
+  community.general.ufw:
+    state: enabled

@@ -1,0 +1,19 @@
+# Local test lab: VMs started by lab/lab.sh (qemu, fresh Ubuntu 22.04 cloud image).
+# VM n is reachable on 127.0.0.1: SSH 220n, HTTP 808n, HTTPS 844n.
+# Per-host values (domain, site_url) must stay at host level: group vars written in
+# an inventory file have lower priority than group_vars/all/main.yml.
+cloud1:
+  vars:
+    ansible_host: 127.0.0.1
+    ansible_user: ubuntu
+    # Lab VMs are re-created often, so their host keys change: don't pin them.
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+  hosts:
+    lab1:
+      ansible_port: 2201
+      domain: localhost
+      site_url: https://localhost:8441
+    lab2:
+      ansible_port: 2202
+      domain: localhost
+      site_url: https://localhost:8442

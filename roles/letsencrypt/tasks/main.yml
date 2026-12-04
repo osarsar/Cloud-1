@@ -1,0 +1,90 @@
+# Real certificate from Let's Encrypt (tls_mode: letsencrypt).
+# Needs: a domain name pointing to this server, and port 80 reachable from the internet.
+# Uses the webroot method: nginx is already serving /.well-known/acme-challenge/ on port 80.
+
+- name: Check that the domain and email are set
+  ansible.builtin.assert:
+    that:
+      - domain is not match('^[0-9.]+$')
+      - letsencrypt_email | length > 0
+    fail_msg: "Let's Encrypt needs a domain name (not an IP) and letsencrypt_email"
+    quiet: true
+
+- name: Make sure nginx has served port 80 with the current config
+  ansible.builtin.meta: flush_handlers
+
+- name: Request the certificate (first run only)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - -v
+      - "{{ app_dir }}/letsencrypt:/etc/letsencrypt"
+      - -v
+      - "{{ app_dir }}/certbot/www:/var/www/certbot"
+      - "{{ images.certbot }}"
+      - certonly
+      - --webroot
+      - -w
+      - /var/www/certbot
+      - -d
+      - "{{ domain }}"
+      - --email
+      - "{{ letsencrypt_email }}"
+      - --agree-tos
+      - --non-interactive
+    creates: "{{ app_dir }}/letsencrypt/live/{{ domain }}/fullchain.pem"
+  register: certbot
+
+# Switch nginx from the self-signed to the real certificate.
+- name: Use the Let's Encrypt certificate in nginx
+  ansible.builtin.set_fact:
+    ssl_cert_dir: "/etc/letsencrypt/live/{{ domain }}"
+
+- name: Rewrite the nginx configuration
+  ansible.builtin.template:
+    src: "{{ role_path }}/../app/templates/nginx.conf.j2"
+    dest: "{{ app_dir }}/nginx/default.conf"
+    mode: "0644"
+  notify: Reload nginx
+
+# Let's Encrypt certificates last 90 days: try to renew twice a day
+# (certbot only renews when less than 30 days are left), then reload nginx.
+- name: Install the renewal service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cloud1-certbot-renew.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Renew the Let's Encrypt certificate (cloud-1)
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/docker run --rm -v {{ app_dir }}/letsencrypt:/etc/letsencrypt -v {{ app_dir }}/certbot/www:/var/www/certbot {{ images.certbot }} renew --webroot -w /var/www/certbot --quiet
+      ExecStartPost=/usr/bin/docker compose --project-directory {{ app_dir }} exec -T nginx nginx -s reload
+
+- name: Install the renewal timer
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cloud1-certbot-renew.timer
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Renew the Let's Encrypt certificate twice a day (cloud-1)
+
+      [Timer]
+      OnCalendar=*-*-* 03,15:00:00
+      RandomizedDelaySec=1h
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+- name: Enable the renewal timer
+  ansible.builtin.systemd_service:
+    name: cloud1-certbot-renew.timer
+    state: started
+    enabled: true
+    daemon_reload: true

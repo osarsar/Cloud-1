@@ -1,0 +1,40 @@
+# Non-secret settings. Secrets live in group_vars/all/vault.yml (encrypted, not in git).
+
+# Where the stack lives on the server.
+app_dir: /opt/cloud1
+
+# Public name of the site (IP or domain). Usually set per host in the inventory.
+domain: "{{ ansible_host }}"
+# Full URL WordPress answers on. Override only if the public port is not 443.
+site_url: "https://{{ domain }}"
+
+# TLS: 'selfsigned' works everywhere; 'letsencrypt' needs a real domain + port 80 reachable.
+tls_mode: selfsigned
+letsencrypt_email: ""
+
+# WordPress
+wp_title: Cloud-1
+wp_admin_user: osarsar          # must NOT contain "admin"
+wp_admin_email: osarsar@student.42.fr
+wp_user: wp_author
+wp_user_email: author@student.42.fr
+wp_user_role: author
+
+# Database
+db_name: wordpress
+db_user: wp_user
+
+# Pinned image versions (never "latest").
+images:
+  mariadb: mariadb:11.4
+  wordpress: wordpress:6.9-php8.3-fpm
+  wpcli: wordpress:cli-2.12-php8.3
+  phpmyadmin: phpmyadmin:5.2-apache
+  nginx: nginx:1.28-alpine
+  certbot: certbot/certbot:v4.0.0
+
+# Secrets, read from the vault.
+db_root_password: "{{ vault_db_root_password }}"
+db_password: "{{ vault_db_password }}"
+wp_admin_password: "{{ vault_wp_admin_password }}"
+wp_user_password: "{{ vault_wp_user_password }}"

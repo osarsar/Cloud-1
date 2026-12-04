@@ -1,0 +1,106 @@
+# {{ ansible_managed }}
+# One process per container. Only nginx publishes ports; everything else is internal.
+
+name: cloud1
+
+services:
+  # MariaDB: the WordPress database. Reachable only on the internal "backend" network.
+  db:
+    image: {{ images.mariadb }}
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: {{ db_name }}
+      MARIADB_USER: {{ db_user }}
+      MARIADB_PASSWORD_FILE: /run/secrets/db_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets: [db_password, db_root_password]
+    volumes:
+      - db_data:/var/lib/mysql
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      # First start creates the database files: ~2 min on a small/slow instance.
+      # Failures during start_period don't count; checks run every start_interval.
+      start_period: 5m
+      start_interval: 5s
+
+  # WordPress running in php-fpm (no web server inside). nginx forwards .php requests here.
+  wordpress:
+    image: {{ images.wordpress }}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: &wp_env
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: {{ db_name }}
+      WORDPRESS_DB_USER: {{ db_user }}
+      WORDPRESS_DB_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - wp_data:/var/www/html
+    networks: [backend, frontend]
+
+  # phpMyAdmin: web UI for the database, served under /phpmyadmin/ through nginx.
+  phpmyadmin:
+    image: {{ images.phpmyadmin }}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PMA_HOST: db
+      PMA_ABSOLUTE_URI: {{ site_url }}/phpmyadmin/
+      UPLOAD_LIMIT: 64M
+    networks: [backend, frontend]
+
+  # nginx: the only entry point. Terminates TLS and routes by URL path.
+  nginx:
+    image: {{ images.nginx }}
+    restart: unless-stopped
+    depends_on: [wordpress, phpmyadmin]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - wp_data:/var/www/html:ro
+      # Mount the directory, not the single file: Ansible replaces files atomically
+      # (new inode), and a single-file mount would keep showing the old version.
+      - ./nginx:/etc/nginx/conf.d:ro
+      - ./certs:/etc/nginx/certs:ro
+      - ./letsencrypt:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    networks: [frontend]
+
+  # wp-cli: not a service. Run on demand by Ansible ("docker compose run --rm wpcli ...")
+  # to install WordPress and create users, then it exits. The "tools" profile keeps it
+  # out of "docker compose up".
+  wpcli:
+    image: {{ images.wpcli }}
+    profiles: [tools]
+    user: "33:33"          # same uid as www-data in the wordpress image, so files stay writable
+    environment:
+      <<: *wp_env
+      WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+    secrets: [db_password]
+    volumes:
+      - wp_data:/var/www/html
+    networks: [backend]
+
+volumes:
+  db_data:     # database files: survive container re-creation and server reboots
+  wp_data:     # WordPress code, themes, plugins, uploaded images
+
+networks:
+  frontend:    # nginx <-> wordpress / phpmyadmin
+  backend:     # database network: "internal" means no route in or out of the host
+    internal: true
+
+secrets:
+  db_password:
+    file: ./secrets/db_password
+  db_root_password:
+    file: ./secrets/db_root_password

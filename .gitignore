@@ -1,0 +1,15 @@
+# Secrets: never in git
+.vault_pass
+group_vars/all/vault.yml
+.env
+*.pem
+*.key
+
+# Your real servers (copy inventory/hosts.example.yml)
+inventory/hosts.yml
+
+# Local tools
+.venv/
+collections/
+*.retry
+.DS_Store

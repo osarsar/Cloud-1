@@ -1,0 +1,31 @@
+# Cloud-1: deploy WordPress + MariaDB + phpMyAdmin + nginx on fresh Ubuntu 22.04 hosts.
+# Every host in the inventory is deployed in parallel.
+- name: Deploy Cloud-1
+  hosts: cloud1
+  become: true
+
+  pre_tasks:
+    - name: Check that secrets were loaded from the vault
+      ansible.builtin.assert:
+        that:
+          - vault_db_root_password is defined
+          - vault_db_password is defined
+          - vault_wp_admin_password is defined
+          - vault_wp_user_password is defined
+        fail_msg: "Secrets missing: run 'make vault' to create group_vars/all/vault.yml"
+        quiet: true
+
+    - name: Check the WordPress admin username (must not contain 'admin')
+      ansible.builtin.assert:
+        that: "'admin' not in wp_admin_user | lower"
+        fail_msg: "wp_admin_user must not contain 'admin'"
+        quiet: true
+
+  roles:
+    - common       # base packages, SSH hardening
+    - firewall     # only 22, 80, 443 open
+    - docker       # Docker Engine + compose plugin
+    - tls          # self-signed certificate (always present as a fallback)
+    - app          # docker-compose stack + WordPress install
+    - role: letsencrypt   # real certificate, only when a public domain is configured
+      when: tls_mode == 'letsencrypt'

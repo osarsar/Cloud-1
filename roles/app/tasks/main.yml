@@ -1,0 +1,143 @@
+# The application: docker-compose stack + first-time WordPress installation.
+
+- name: Create the app sub-directories
+  ansible.builtin.file:
+    path: "{{ app_dir }}/{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: secrets, mode: "0700" }      # only root on the host can list or open it
+    - { path: nginx, mode: "0755" }
+    - { path: letsencrypt, mode: "0755" }
+    - { path: certbot/www, mode: "0755" }
+
+# Secrets come from the Ansible vault and are written only on the server.
+# Docker mounts each file into the container at /run/secrets/<name>.
+# 0444 because processes inside the containers (mysql, www-data) must read them;
+# on the host the 0700 directory above keeps them root-only.
+- name: Write the database secrets
+  ansible.builtin.copy:
+    dest: "{{ app_dir }}/secrets/{{ item.name }}"
+    content: "{{ item.value }}"
+    owner: root
+    group: root
+    mode: "0444"
+  loop:
+    - { name: db_password, value: "{{ db_password }}" }
+    - { name: db_root_password, value: "{{ db_root_password }}" }
+  loop_control:
+    label: "{{ item.name }}"   # print the name, never the value
+  no_log: true
+
+# Use the Let's Encrypt certificate if one was already issued, else the self-signed one.
+- name: Look for a Let's Encrypt certificate
+  ansible.builtin.stat:
+    path: "{{ app_dir }}/letsencrypt/live/{{ domain }}/fullchain.pem"
+  register: le_cert
+
+- name: Choose the certificate nginx uses
+  ansible.builtin.set_fact:
+    ssl_cert_dir: >-
+      {{ '/etc/letsencrypt/live/' ~ domain
+         if (tls_mode == 'letsencrypt' and le_cert.stat.exists)
+         else '/etc/nginx/certs/selfsigned' }}
+
+- name: Write the nginx configuration
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: "{{ app_dir }}/nginx/default.conf"
+    mode: "0644"
+  notify: Reload nginx
+
+- name: Write docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ app_dir }}/docker-compose.yml"
+    mode: "0644"
+
+# "docker compose up -d": creates what is missing, re-creates what changed, leaves
+# the rest alone. wait: true blocks until the database healthcheck passes.
+- name: Start the stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ app_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+    wait: true
+    wait_timeout: 600   # first start on a small instance can take minutes
+
+# The wordpress image copies WordPress into the volume and writes wp-config.php on
+# its first start. wp-cli needs both, so wait for them.
+- name: Wait until the WordPress files are in place
+  ansible.builtin.command:
+    cmd: docker compose exec -T wordpress test -f /var/www/html/wp-config.php
+    chdir: "{{ app_dir }}"
+  register: wp_files
+  until: wp_files.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+
+# Idempotence: only install if WordPress is not installed yet. After the first run
+# this check succeeds and nothing below changes.
+- name: Check whether WordPress is installed
+  ansible.builtin.command:
+    cmd: docker compose run --rm -T wpcli wp core is-installed
+    chdir: "{{ app_dir }}"
+  register: wp_installed
+  failed_when: wp_installed.rc not in [0, 1]
+  changed_when: false
+
+- name: Install WordPress (first run only)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - run
+      - --rm
+      - -T
+      - wpcli
+      - wp
+      - core
+      - install
+      - "--url={{ site_url }}"
+      - "--title={{ wp_title }}"
+      - "--admin_user={{ wp_admin_user }}"
+      - "--admin_email={{ wp_admin_email }}"
+      - --skip-email
+      - --prompt=admin_password   # read the password from stdin, not the command line
+    chdir: "{{ app_dir }}"
+    stdin: "{{ wp_admin_password }}"   # (a command line is visible to every user via ps)
+  when: wp_installed.rc != 0
+  no_log: true
+
+- name: Check whether the second WordPress user exists
+  ansible.builtin.command:
+    cmd: docker compose run --rm -T wpcli wp user get {{ wp_user | quote }} --field=ID
+    chdir: "{{ app_dir }}"
+  register: wp_user_check
+  failed_when: wp_user_check.rc not in [0, 1]
+  changed_when: false
+
+- name: Create the second WordPress user (first run only)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - run
+      - --rm
+      - -T
+      - wpcli
+      - wp
+      - user
+      - create
+      - "{{ wp_user }}"
+      - "{{ wp_user_email }}"
+      - "--role={{ wp_user_role }}"
+      - --prompt=user_pass
+    chdir: "{{ app_dir }}"
+    stdin: "{{ wp_user_password }}"
+  when: wp_user_check.rc != 0
+  no_log: true

@@ -1,0 +1,6 @@
+# nginx re-reads its config and certificates without dropping connections.
+- name: Reload nginx
+  ansible.builtin.command:
+    cmd: docker compose exec -T nginx nginx -s reload
+    chdir: "{{ app_dir }}"
+  changed_when: true

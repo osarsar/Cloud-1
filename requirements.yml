@@ -1,0 +1,6 @@
+# Ansible collections used by the roles. Installed by "make setup".
+collections:
+  - name: community.docker    # docker_compose_v2
+    version: ">=4.0.0"
+  - name: community.general   # ufw
+    version: ">=9.0.0,<12.0.0"   # 12+ drops ansible-core 2.17 (the last one that runs on Python 3.10)
